@@ -291,15 +291,10 @@ where
 
         // Always compute the "binary" version of the digest, i.e. on Windows,
         // never handle CRLFs specifically.
-        // A file that cannot be read is reported by name, as GNU does, and the rest go on.
         let (digest_output, sz) = match digest_reader(&mut digest, &mut file, ReadingMode::Binary) {
             Ok(result) => result,
             Err(err) => {
-                show!(err.map_err_context(|| if filename == "-" {
-                    "-".to_owned()
-                } else {
-                    locale_aware_shell_escape(Path::new(filename))
-                }));
+                show!(err.map_err_context(|| locale_aware_shell_escape(filename)));
                 continue;
             }
         };
