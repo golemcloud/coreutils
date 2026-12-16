@@ -4,7 +4,7 @@
 // file that was distributed with this source code.
 
 // spell-checker:ignore AEDT AEST EEST NZDT NZST Kolkata Iseconds févr février janv janvier mercredi samedi sommes juin décembre Januar Juni Dezember enero junio diciembre gennaio giugno dicembre junho dezembro lundi dimanche Montag Sonntag Samstag sábado febr MEST MESZ KST uueuu ueuu vasárnap június január distros
-// spell-checker:ignore uppercases
+// spell-checker:ignore uppercases xffx
 
 use std::cmp::Ordering;
 
@@ -723,6 +723,17 @@ fn test_date_stdin_invalid_utf8_line() {
 }
 
 #[test]
+fn test_date_file_line_ends_at_nul() {
+    // GNU-compat, everything after a NUL byte on a line is ignored
+    new_ucmd!()
+        .args(&["-u", "-f", "-"])
+        .pipe_in(b"2024-01-15 12:00:00\0garbage\nbad\0\xff\n".to_vec())
+        .fails_with_code(1)
+        .stdout_is("Mon Jan 15 12:00:00 UTC 2024\n")
+        .stderr_is("date: invalid date ‘bad’\n");
+}
+
+#[test]
 fn test_date_for_file_mtime() {
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -824,6 +835,25 @@ fn test_invalid_format_string_with_too_many_colons() {
         .arg("+%_::::z")
         .succeeds()
         .stdout_is("%_::::z\n");
+}
+
+#[test]
+fn test_invalid_format_string_with_colon_and_non_ascii() {
+    new_ucmd!()
+        .args(&["-d", "@0", "+%:\u{e9}%::\u{e9}"])
+        .succeeds()
+        .stdout_is("%:\u{e9}%::\u{e9}\n");
+}
+
+#[test]
+fn test_date_weekday_keeps_year_after_day_and_month() {
+    for input in ["1 Jan 2024 Monday", "1 January 2024 Mon", "1 Jan 24 Monday"] {
+        new_ucmd!()
+            .env("TZ", "UTC")
+            .args(&["-d", input, "+%F"])
+            .succeeds()
+            .stdout_is("2024-01-01\n");
+    }
 }
 
 #[test]

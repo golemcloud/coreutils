@@ -13,13 +13,15 @@ readme.workspace = true
 
 [lib]
 path = "src/comm.rs"
-test = false
 doctest = false
 
 [dependencies]
 clap = { workspace = true }
-uucore = { workspace = true, features = ["fs", "i18n-collator"] }
 fluent = { workspace = true }
+uucore = { workspace = true, features = ["fs", "i18n-collator"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

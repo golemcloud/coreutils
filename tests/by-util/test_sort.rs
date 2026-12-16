@@ -69,6 +69,33 @@ fn test_buffer_sizes() {
 }
 
 #[test]
+#[cfg(not(target_os = "wasi"))]
+fn test_buffer_size_limits_both_chunks() {
+    let line = format!("{}\n", "b".repeat(1022));
+    let input = line.repeat(1200);
+
+    for args in [vec![], vec!["-k1,1"]] {
+        new_ucmd!()
+            .args(&["-u", "-T", "missing-directory"])
+            .args(&args)
+            .pipe_in(input.as_bytes())
+            .succeeds()
+            .stdout_only(&line);
+
+        // The input fits in two buffers of 768 KiB each, but exceeds the
+        // requested total. Spilling must fail when no temp directory exists.
+        new_ucmd!()
+            .args(&["-u", "-T", "missing-directory", "-S", "768K"])
+            .args(&args)
+            .pipe_in(input.as_bytes())
+            .ignore_stdin_write_error()
+            .fails_with_code(2)
+            .no_stdout()
+            .stderr_contains("cannot create temporary file");
+    }
+}
+
+#[test]
 fn test_invalid_buffer_size() {
     new_ucmd!()
         .arg("-S")
@@ -1374,6 +1401,22 @@ fn test_read_error_message() {
             || stderr == "sort: read failed: I/O error\n",
         "unexpected stderr: {stderr}"
     );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn test_merge_flush_error_is_reported() {
+    use std::fs::File;
+
+    let ts = TestScenario::new("sort");
+    ts.fixtures.write("input.txt", "line\n");
+
+    let dev_full = File::create("/dev/full").expect("Failed to open /dev/full");
+    ts.ucmd()
+        .args(&["-m", "input.txt"])
+        .set_stdout(dev_full)
+        .fails()
+        .stderr_is("sort: write failed: 'standard output': No space left on device\n");
 }
 
 #[test]
@@ -3626,6 +3669,38 @@ fn test_sort_locale_punctuation() {
     }
 }
 
+#[test]
+fn test_locale_empty_env_vars_hungarian_lc_collate() {
+    // Regression test for issue #11136
+    let input = "gx\ngy\ngz\n";
+    let output = "gx\ngz\ngy\n";
+
+    let hungarian = "hu_HU.UTF-8";
+    let env_vars_combos = [
+        vec![("LC_ALL", ""), ("LC_COLLATE", hungarian)],
+        vec![("LC_ALL", ""), ("LANG", hungarian)],
+        vec![("LC_ALL", ""), ("LC_COLLATE", ""), ("LANG", hungarian)],
+    ];
+
+    for vars in env_vars_combos {
+        new_ucmd!()
+            .envs(vars)
+            .pipe_in(input)
+            .succeeds()
+            .stdout_is(output);
+    }
+
+    // check that LC_ALL, LC_COLLATE, LANG being all empty implies
+    // that locale falls back to C locale
+    new_ucmd!()
+        .env("LC_ALL", "")
+        .env("LC_COLLATE", "")
+        .env("LANG", "")
+        .pipe_in(input)
+        .succeeds()
+        .stdout_is(input);
+}
+
 #[cfg(all(feature = "feat_diagnostics", not(wasi_runner)))]
 mod diagnostics {
     use super::*;
@@ -3838,3 +3913,44 @@ sort: invalid suffix in --buffer-size argument '8zz'
 }
 
 // spell-checker:enable
+
+#[test]
+#[cfg_attr(
+    not(wasi_runner),
+    ignore = "the native readers do not name the input in read errors"
+)]
+fn test_read_error_names_the_directory() {
+    use uutests::util_name;
+    for args in [&["d"][..], &["-m", "d"], &["-c", "d"], &["-m", "a", "d"]] {
+        let scene = TestScenario::new(util_name!());
+        scene.fixtures.mkdir("d");
+        scene.fixtures.write("a", "x\n");
+        scene
+            .ucmd()
+            .args(args)
+            .fails_with_code(2)
+            .stderr_is("sort: read failed: d: Is a directory\n");
+    }
+}
+
+#[test]
+fn test_empty_sort_value_is_ambiguous() {
+    new_ucmd!()
+        .arg("--sort=")
+        .fails_with_code(1)
+        .stderr_contains("sort: ambiguous argument ")
+        .stderr_contains("Valid arguments are:\n")
+        .stderr_contains("version")
+        .stderr_contains("Try 'sort --help' for more information.\n")
+        .stderr_does_not_contain("requires an argument");
+}
+
+#[test]
+fn test_unrecognized_long_option_keeps_its_value() {
+    new_ucmd!()
+        .arg("--bogus=value")
+        .fails_with_code(2)
+        .stderr_only(
+            "sort: unrecognized option '--bogus=value'\nTry 'sort --help' for more information.\n",
+        );
+}

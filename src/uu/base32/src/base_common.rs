@@ -8,7 +8,7 @@
 use clap::{Arg, ArgAction, Command};
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use uucore::display::Quotable;
 use uucore::encoding::{
@@ -29,8 +29,7 @@ pub const BASE_CMD_PARSE_ERROR: i32 = 1;
 /// This default is only used if no "-w"/"--wrap" argument is passed
 pub const WRAP_DEFAULT: usize = 76;
 
-// Fixed to 8 KiB (equivalent to `std::sys::io::DEFAULT_BUF_SIZE` on most targets)
-pub const DEFAULT_BUF_SIZE: usize = 8 * 1024;
+pub const DEFAULT_BUF_SIZE: usize = 32 * 1024;
 
 pub struct Config {
     pub decode: bool,
@@ -194,6 +193,22 @@ pub fn handle_input<R: BufRead>(input: &mut R, format: Format, config: Config) -
             supports_fast_decode_and_encode_ref,
             config.ignore_garbage,
         ),
+        // Batch Base16's small encoded chunks to reduce write syscalls.
+        (Format::Base16, false) => {
+            let mut output = BufWriter::with_capacity(DEFAULT_BUF_SIZE, &mut stdout_lock);
+            let result = fast_encode::fast_encode_stream(
+                input,
+                &mut output,
+                supports_fast_decode_and_encode_ref,
+                config.wrap_cols,
+            );
+
+            match (result, output.flush()) {
+                (res, Ok(())) => res,
+                (Ok(_), Err(err)) => Err(err.into()),
+                (Err(original), Err(_)) => Err(original),
+            }
+        }
         (_, false) => fast_encode::fast_encode_stream(
             input,
             &mut stdout_lock,
@@ -671,36 +686,46 @@ pub mod fast_decode {
         }
     }
 
-    /// Writes what GNU writes before it reports invalid input: the digits read up to the
-    /// first padding character, a short final group giving the whole bytes it holds. Then
-    /// fails with invalid input.
+    /// Writes what GNU writes before it reports invalid input: every group up to the first
+    /// one that is neither whole nor correctly padded, then the whole bytes the digits
+    /// leading that group hold. Then fails with invalid input.
     fn decode_prefix_then_fail(
         buffer: &[u8],
         codec: &dyn SupportsFastDecodeAndEncode,
         decoded_buffer: &mut Vec<u8>,
         output: &mut dyn Write,
     ) -> UResult<()> {
-        let end = buffer
-            .iter()
-            .position(|&b| b == b'=')
-            .unwrap_or(buffer.len());
         let multiple = codec.valid_decoding_multiple();
-        let full = end / multiple * multiple;
-        if full > 0 {
-            codec.decode_into_vec(&buffer[..full], decoded_buffer)?;
-        }
-        let tail = &buffer[full..end];
-        if let Some((zero, bits)) = short_group(codec)
-            && !tail.is_empty()
-        {
-            let mut group = tail.to_vec();
-            group.resize(multiple, zero);
-            let start = decoded_buffer.len();
-            if codec.decode_into_vec(&group, decoded_buffer).is_ok() {
-                decoded_buffer.truncate(start + tail.len() * bits / 8);
-            } else {
-                decoded_buffer.truncate(start);
+        let mut rest = buffer;
+        loop {
+            let end = rest.iter().position(|&b| b == b'=').unwrap_or(rest.len());
+            let full = end / multiple * multiple;
+            if full > 0 {
+                codec.decode_into_vec(&rest[..full], decoded_buffer)?;
             }
+            rest = &rest[full..];
+            let digits = end - full;
+            let group = &rest[..rest.len().min(multiple)];
+            let start = decoded_buffer.len();
+            let padded =
+                digits > 0 && group.len() == multiple && group[digits..].iter().all(|&b| b == b'=');
+            if padded && codec.decode_into_vec(group, decoded_buffer).is_ok() {
+                rest = &rest[multiple..];
+                continue;
+            }
+            decoded_buffer.truncate(start);
+            if let Some((zero, bits)) = short_group(codec)
+                && digits > 0
+            {
+                let mut group = rest[..digits].to_vec();
+                group.resize(multiple, zero);
+                if codec.decode_into_vec(&group, decoded_buffer).is_ok() {
+                    decoded_buffer.truncate(start + digits * bits / 8);
+                } else {
+                    decoded_buffer.truncate(start);
+                }
+            }
+            break;
         }
         write_to_output(decoded_buffer, output)?;
         Err(USimpleError::new(1, "invalid input"))
