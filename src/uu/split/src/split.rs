@@ -1402,31 +1402,21 @@ fn split(settings: &Settings) -> UResult<()> {
 
     // Fixed-size modes only open an output when there is data to split.
     // Keep the first block buffered so the selected strategy can consume it.
-    if matches!(
-        settings.strategy,
-        Strategy::Lines(_) | Strategy::Bytes(_) | Strategy::LineBytes(_)
-    ) && reader.fill_buf()?.is_empty()
-    {
-        return Ok(());
-    }
-
-    // As GNU: splitting by lines or bytes makes no file at all from empty input.
+    // As GNU, a read error here names the input.
     if matches!(
         settings.strategy,
         Strategy::Lines(_) | Strategy::Bytes(_) | Strategy::LineBytes(_)
     ) {
-        let mut first = [0u8; 1];
-        let read = loop {
-            match reader.read(&mut first) {
+        let empty = loop {
+            match reader.fill_buf() {
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                result => break result,
+                result => break result.map(<[u8]>::is_empty),
             }
         }
         .map_err_context(|| settings.input.maybe_quote().to_string())?;
-        if read == 0 {
+        if empty {
             return Ok(());
         }
-        reader = Box::new(io::Cursor::new(first).chain(reader));
     }
 
     match settings.strategy {
