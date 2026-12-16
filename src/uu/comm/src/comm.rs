@@ -490,8 +490,7 @@ mod tests {
 
     #[test]
     fn sorted_input_is_written_without_a_flush_per_line() {
-        let dir = std::env::temp_dir().join(format!("uu_comm_flush_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
         let lines = |step| {
             (0..1000).step_by(step).fold(String::new(), |mut lines, i| {
                 writeln!(lines, "{i:04}").unwrap();
@@ -500,9 +499,8 @@ mod tests {
         };
         let first = lines(1);
         let second = lines(2);
-        let mut a = reader(&dir, "a", &first);
-        let mut b = reader(&dir, "b", &second);
-        std::fs::remove_dir_all(&dir).unwrap();
+        let mut a = reader(dir.path(), "a", &first);
+        let mut b = reader(dir.path(), "b", &second);
         let matches = uu_app().get_matches_from(["comm", "a", "b"]);
         let mut output = Flushes::default();
         comm(
